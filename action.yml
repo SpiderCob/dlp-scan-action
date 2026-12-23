@@ -103,6 +103,11 @@ runs:
         }
 
         append_glob() {
+          if [ -e "$1" ] || [ -L "$1" ]; then
+            append_path "$1"
+            return
+          fi
+
           local IFS=''
           local match
           # shellcheck disable=SC2086

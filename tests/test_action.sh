@@ -141,6 +141,14 @@ assert_invocation src/one.js $'src/two words\nline.js' ./-x.py 'missing/*.js'
 assert_outputs 0 NONE
 echo 'PASS: explicit globs expand, unmatched patterns stay literal, and leading hyphens are normalized.'
 
+touch -- '[a].js' a.js b.js
+ln -s -- missing.js '[b].js'
+scan '[a].js' '' clean
+assert_invocation '[a].js'
+scan '[b].js' '' clean
+assert_invocation '[b].js'
+echo 'PASS: literal files and dangling symlinks take precedence over glob matches.'
+
 scan plain.js '' large
 assert_invocation plain.js
 assert_outputs 5000 LOW
