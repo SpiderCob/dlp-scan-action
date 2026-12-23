@@ -33,12 +33,14 @@ jobs:
 
 Add `SPIDERCOB_TOKEN` to your repository secrets — get one free at [spidercob.com/register](https://spidercob.com/register).
 
+**Data handling:** The cloud action uploads the full contents of each selected file to the SpiderCob API for scanning. GitHub logs and annotations report finding metadata (severity, type, and file/line when available) and masked previews only, not raw matched secrets, PII, or surrounding context.
+
 ## Inputs
 
 | Input | Default | Description |
 |---|---|---|
 | `token` | required | SpiderCob API token (`secrets.SPIDERCOB_TOKEN`) |
-| `paths` | auto | Files/dirs to scan. Auto-detects changed files if omitted. |
+| `paths` | auto | Files, directories, or globs to scan. Use one path per line for filenames containing spaces. Directories are scanned recursively, skipping `.git` and `node_modules`. When omitted, scans changed files except deletions. |
 | `fail-on` | `HIGH` | Minimum severity to fail: `CRITICAL`, `HIGH`, `MEDIUM`, `LOW` |
 | `track` | `guardian` | `guardian` (secrets + PII) or `sentinel` (malware) |
 | `secrets-only` | `false` | Only scan for secrets and credentials (faster) |
@@ -49,6 +51,8 @@ Add `SPIDERCOB_TOKEN` to your repository secrets — get one free at [spidercob.
 |---|---|
 | `findings-count` | Total findings across all scanned files |
 | `highest-severity` | Highest severity found: `CRITICAL`, `HIGH`, `MEDIUM`, `LOW`, `NONE` |
+
+The scan step exits `0` when no findings meet the configured threshold, `1` when findings meet or exceed it, and `2` when scanning fails or any requested file could not be scanned. Scan errors do not emit findings outputs.
 
 ## Examples
 
@@ -79,7 +83,7 @@ Add `SPIDERCOB_TOKEN` to your repository secrets — get one free at [spidercob.
 
 ## Which action should I use?
 
-| | `dlp-scan-action` (this) | `scan-action` |
+| | Cloud: `SpiderCob/dlp-scan-action@v1` | Offline alternative: [`SpiderCob/scan-action`](https://github.com/SpiderCob/scan-action) |
 |---|---|---|
 | **Detection** | ML-powered, high accuracy | Regex only |
 | **False positives** | Minimal (ML filters test data) | Higher |
@@ -87,8 +91,9 @@ Add `SPIDERCOB_TOKEN` to your repository secrets — get one free at [spidercob.
 | **Internet required** | Yes | No |
 | **Recommendation** | Most users | Air-gapped / privacy-first |
 
+The historical `SpiderCob/dlp-scan-action@v1.0.1` tag is a different, incompatible offline action: it ran `dlp-patterns`, accepted `path` (singular), and did not use a token. Do not use that legacy tag as a CI gate; it can report a successful scan despite findings. To migrate to the cloud action, use `@v1`, replace `path` with `paths`, and supply `token`. If files must stay local, migrate to `SpiderCob/scan-action` or use [`dlp-patterns`](https://github.com/SpiderCob/dlp-patterns) directly instead.
+
 ## Learn more
 
 - [SpiderCob on PyPI](https://pypi.org/project/spidercob/)
 - [SpiderCob Enterprise](https://spidercob.com) — full DLP platform with dashboard, ICAP proxy, audit trail
-
