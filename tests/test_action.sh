@@ -195,6 +195,15 @@ assert_scan_error 'linked tree/' '' clean 'Spidercob DLP expected a regular file
 echo 'PASS: a symlinked directory with a trailing slash fails without clean outputs.'
 echo 'PASS: directories scan nested regular files, skip .git and node_modules, and apply the threshold to result-level findings.'
 
+for directory in '!' '('; do
+  mkdir -- "$directory"
+  touch -- "$directory/input.txt"
+  scan "$directory/" '' clean
+  assert_invocation "./$directory/input.txt"
+  assert_outputs 0 NONE
+done
+echo 'PASS: directory names that look like find operators scan with a trailing slash.'
+
 scan 'plain.js -x.py' '' full-batch > "$test_dir/full-batch-stdout"
 assert_invocation plain.js ./-x.py
 assert_outputs 1 LOW
