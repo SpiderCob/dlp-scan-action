@@ -116,6 +116,9 @@ runs:
             -*|'!'|'(') path="./$path" ;;
           esac
           if [ -d "$path" ]; then
+            while [[ "$path" == */ && "$path" != "/" ]]; do
+              path="${path%/}"
+            done
             if [ "$allow_directory" != "true" ] || [ -L "$path" ]; then
               printf 'Spidercob DLP expected a regular file, not a directory: %q\n' "$path" >&2
               exit 2

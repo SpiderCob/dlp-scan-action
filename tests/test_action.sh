@@ -191,6 +191,8 @@ scan 'empty tree' '' clean
 assert_outputs 0 NONE
 ln -s -- 'src tree' 'linked tree'
 assert_scan_error 'linked tree' '' clean 'Spidercob DLP expected a regular file, not a directory'
+assert_scan_error 'linked tree/' '' clean 'Spidercob DLP expected a regular file, not a directory'
+echo 'PASS: a symlinked directory with a trailing slash fails without clean outputs.'
 echo 'PASS: directories scan nested regular files, skip .git and node_modules, and apply the threshold to result-level findings.'
 
 scan 'plain.js -x.py' '' full-batch > "$test_dir/full-batch-stdout"
