@@ -57,6 +57,9 @@ case "$SCANNER_MODE" in
     '
     ;;
   error) printf '%s\n' '{"error":"Scanner error."}'; exit 2 ;;
+  batch-error)
+    printf '%s\n' '{"results":[{"findings":[]}],"errors":[{"file":"-x.py","error":"Scan failed"}],"allFindings":[],"hasFindings":false,"filesScanned":2}'
+    ;;
 esac
 SH
 
@@ -133,6 +136,13 @@ scan plain.js '' large
 assert_invocation plain.js
 assert_outputs 5000 LOW
 echo 'PASS: large JSON output from an immediately exiting CLI is complete and cleaned up.'
+
+status=0
+scan 'plain.js -x.py' '' batch-error > "$test_dir/batch-stdout" 2> "$test_dir/batch-stderr" || status=$?
+[[ $status == 1 && ! -s $test_dir/scan-output && ! -s $test_dir/batch-stdout ]]
+grep -Fx 'Spidercob DLP scanner failed to scan 1 file(s).' "$test_dir/batch-stderr"
+assert_invocation plain.js ./-x.py
+echo 'PASS: a successful CLI exit with a batch file error fails without reporting a clean scan.'
 
 rm -- "$NPM_PREFIX" "$SCANNER_ARGV"
 rm -- "$test_dir/changed-output"

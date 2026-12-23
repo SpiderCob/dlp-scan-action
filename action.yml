@@ -143,6 +143,10 @@ runs:
 
         SUMMARY=$(node -e '
           const result = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+          if (result.errors?.length) {
+            console.error("Spidercob DLP scanner failed to scan " + result.errors.length + " file(s).");
+            process.exit(1);
+          }
           const findings = result.allFindings ?? result.findings;
           const highest = ["CRITICAL", "HIGH", "MEDIUM", "LOW"].find(
             level => findings.some(finding => finding.severity === level)
