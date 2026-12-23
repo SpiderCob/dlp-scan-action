@@ -102,10 +102,19 @@ runs:
           esac
         }
 
+        append_glob() {
+          local IFS=''
+          local match
+          # shellcheck disable=SC2086
+          for match in $1; do
+            append_path "$match"
+          done
+        }
+
         if [ -n "$INPUT_PATHS" ]; then
           while IFS=$' \t' read -r -a paths; do
             for path in "${paths[@]}"; do
-              append_path "$path"
+              append_glob "$path"
             done
           done <<< "$INPUT_PATHS"
         elif [ -n "$CHANGED_FILES" ]; then

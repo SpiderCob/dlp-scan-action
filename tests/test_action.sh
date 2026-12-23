@@ -84,6 +84,8 @@ files=(
   '`filename-marker`.ts'
   'double"quote.js'
   $'line\nbreak.js'
+  'literal*.js'
+  'literal-match.js'
   'plain.js'
   "single'quote.py"
   'with spaces.txt'
@@ -131,6 +133,13 @@ scan $'plain.js \t-x.py\n--fail-on=LOW.js' '' clean
 assert_invocation plain.js ./-x.py ./--fail-on=LOW.js
 assert_outputs 0 NONE
 echo 'PASS: explicit paths and clean-scan outputs.'
+
+mkdir -p src
+touch -- 'src/one.js' $'src/two words\nline.js' 'src/skipped.txt'
+scan 'src/*.js -*.py missing/*.js' '' clean
+assert_invocation src/one.js $'src/two words\nline.js' ./-x.py 'missing/*.js'
+assert_outputs 0 NONE
+echo 'PASS: explicit globs expand, unmatched patterns stay literal, and leading hyphens are normalized.'
 
 scan plain.js '' large
 assert_invocation plain.js
