@@ -42,50 +42,134 @@ runs:
       id: changed
       if: inputs.paths == ''
       shell: bash
+      env:
+        EVENT_NAME: ${{ github.event_name }}
+        PR_BASE: ${{ github.event.pull_request.base.sha }}
+        PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        PUSH_BASE: ${{ github.event.before }}
+        PUSH_HEAD: ${{ github.sha }}
       run: |
-        if [ "${{ github.event_name }}" = "pull_request" ]; then
-          BASE="${{ github.event.pull_request.base.sha }}"
-          HEAD="${{ github.event.pull_request.head.sha }}"
+        if [ "$EVENT_NAME" = "pull_request" ]; then
+          BASE="$PR_BASE"
+          HEAD="$PR_HEAD"
         else
-          BASE="${{ github.event.before }}"
-          HEAD="${{ github.sha }}"
+          BASE="$PUSH_BASE"
+          HEAD="$PUSH_HEAD"
         fi
-        FILES=$(git diff --name-only "$BASE" "$HEAD" 2>/dev/null \
-          | grep -E '\.(py|js|ts|go|java|rb|php|cs|cpp|c|json|yaml|yml|xml|csv|txt|pdf|docx|sql|env)$' \
-          | tr '\n' ' ')
-        echo "files=$FILES" >> $GITHUB_OUTPUT
+        FILES=$(mktemp "${RUNNER_TEMP:-/tmp}/spidercob-files.XXXXXX")
+        trap 'rm -f -- "$FILES"' EXIT
+        git diff --name-only -z "$BASE" "$HEAD" -- | while IFS= read -r -d '' path; do
+          case "$path" in
+            *.py|*.js|*.ts|*.go|*.java|*.rb|*.php|*.cs|*.cpp|*.c|*.json|*.yaml|*.yml|*.xml|*.csv|*.txt|*.pdf|*.docx|*.sql|*.env)
+              printf '%s\0' "$path"
+              ;;
+          esac
+        done > "$FILES"
+        printf 'files=%s\n' "$FILES" >> "$GITHUB_OUTPUT"
+        trap - EXIT
 
     - name: Run DLP scan
       id: scan
       shell: bash
       env:
         SPIDERCOB_TOKEN: ${{ inputs.token }}
+        INPUT_PATHS: ${{ inputs.paths }}
+        CHANGED_FILES: ${{ steps.changed.outputs.files }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        TRACK: ${{ inputs.track }}
+        SECRETS_ONLY: ${{ inputs.secrets-only }}
       run: |
-        SCAN_PATHS="${{ inputs.paths }}"
-        if [ -z "$SCAN_PATHS" ]; then
-          SCAN_PATHS="${{ steps.changed.outputs.files }}"
+        SCANNER_DIR=
+        OUT_FILE=
+        cleanup() {
+          if [ -n "$CHANGED_FILES" ]; then
+            rm -f -- "$CHANGED_FILES"
+          fi
+          if [ -n "$SCANNER_DIR" ]; then
+            rm -rf -- "$SCANNER_DIR"
+          fi
+          if [ -n "$OUT_FILE" ]; then
+            rm -f -- "$OUT_FILE"
+          fi
+        }
+        trap cleanup EXIT
+
+        FILE_ARGS=()
+        append_path() {
+          case "$1" in
+            -*) FILE_ARGS+=("./$1") ;;
+            *) FILE_ARGS+=("$1") ;;
+          esac
+        }
+
+        append_glob() {
+          if [ -e "$1" ] || [ -L "$1" ]; then
+            append_path "$1"
+            return
+          fi
+
+          local IFS=''
+          local match
+          # shellcheck disable=SC2086
+          for match in $1; do
+            append_path "$match"
+          done
+        }
+
+        if [ -n "$INPUT_PATHS" ]; then
+          while IFS=$' \t' read -r -a paths; do
+            for path in "${paths[@]}"; do
+              append_glob "$path"
+            done
+          done <<< "$INPUT_PATHS"
+        elif [ -n "$CHANGED_FILES" ]; then
+          while IFS= read -r -d '' path; do
+            append_path "$path"
+          done < "$CHANGED_FILES"
         fi
 
-        if [ -z "$SCAN_PATHS" ]; then
+        if [ "${#FILE_ARGS[@]}" -eq 0 ]; then
           echo "No files to scan."
-          echo "findings_count=0" >> $GITHUB_OUTPUT
-          echo "highest_severity=NONE" >> $GITHUB_OUTPUT
+          printf 'findings_count=0\nhighest_severity=NONE\n' >> "$GITHUB_OUTPUT"
           exit 0
         fi
 
-        ARGS="--fail-on=${{ inputs.fail-on }} --track=${{ inputs.track }}"
-        if [ "${{ inputs.secrets-only }}" = "true" ]; then
-          ARGS="$ARGS --secrets-only"
+        CMD_ARGS=(--json "--fail-on=$FAIL_ON" "--track=$TRACK")
+        if [ "$SECRETS_ONLY" = "true" ]; then
+          CMD_ARGS+=(--secrets-only)
         fi
 
-        RESULT=$(npx spidercob-dlp $ARGS $SCAN_PATHS 2>&1) || FAILED=1
-        echo "$RESULT"
+        SCANNER_DIR=$(mktemp -d "${RUNNER_TEMP:-/tmp}/spidercob-scanner.XXXXXX")
+        (
+          cd -- "$SCANNER_DIR" || exit
+          unset SPIDERCOB_TOKEN
+          npm install --prefix "$SCANNER_DIR" --no-save --ignore-scripts "spidercob-dlp@1.0.0"
+        )
 
-        COUNT=$(echo "$RESULT" | grep -c "^\[" 2>/dev/null || echo "0")
-        SEVERITY=$(echo "$RESULT" | grep -oE 'CRITICAL|HIGH|MEDIUM|LOW' | head -1 || echo "NONE")
+        STATUS=0
+        OUT_FILE=$(mktemp "${RUNNER_TEMP:-/tmp}/spidercob-output.XXXXXX")
+        "$SCANNER_DIR/node_modules/.bin/spidercob-dlp" "${CMD_ARGS[@]}" "${FILE_ARGS[@]}" > "$OUT_FILE" || STATUS=$?
+        if [ "$STATUS" -gt 1 ]; then
+          printf 'Spidercob DLP scanner failed (exit %s).\n' "$STATUS" >&2
+          printf 'findings_count=0\nhighest_severity=NONE\n' >> "$GITHUB_OUTPUT"
+          exit 1
+        fi
 
-        echo "findings_count=$COUNT" >> $GITHUB_OUTPUT
-        echo "highest_severity=${SEVERITY:-NONE}" >> $GITHUB_OUTPUT
+        SUMMARY=$(node -e '
+          const result = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+          if (result.errors?.length) {
+            console.error("Spidercob DLP scanner failed to scan " + result.errors.length + " file(s).");
+            process.exit(1);
+          }
+          const findings = result.allFindings ?? result.findings;
+          const highest = ["CRITICAL", "HIGH", "MEDIUM", "LOW"].find(
+            level => findings.some(finding => finding.severity === level)
+          ) ?? "NONE";
+          console.log("findings_count=" + findings.length);
+          console.log("highest_severity=" + highest);
+        ' "$OUT_FILE")
+        printf '%s\n' "$SUMMARY"
+        printf '%s\n' "$SUMMARY" >> "$GITHUB_OUTPUT"
 
-        [ "${FAILED}" = "1" ] && exit 1
+        [ "$STATUS" = "1" ] && exit 1
         exit 0
