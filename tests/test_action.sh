@@ -48,6 +48,14 @@ printf '%s\0' "$@" > "$SCANNER_ARGV"
 case "$SCANNER_MODE" in
   findings) printf '%s\n' '{"allFindings":[{"severity":"LOW"},{"severity":"HIGH"}]}'; exit 1 ;;
   clean) printf '%s\n' '{"findings":[]}' ;;
+  large)
+    [[ -f /dev/fd/1 ]]
+    exec node -e '
+      const findings = Array.from({ length: 5000 }, () => ({ severity: "LOW", description: "x".repeat(256) }));
+      console.log(JSON.stringify({ findings }));
+      process.exit(0);
+    '
+    ;;
   error) printf '%s\n' '{"error":"Scanner error."}'; exit 2 ;;
 esac
 SH
@@ -99,6 +107,7 @@ scan() {
 assert_invocation() {
   cmp "$SCANNER_ARGV" <(printf '%s\0' --json --fail-on=MEDIUM --track=sentinel --secrets-only "$@")
   [[ ! -e repo-scanner-ran && ! -e $(< "$NPM_PREFIX") ]]
+  ! compgen -G "$RUNNER_TEMP/spidercob-output.*" > /dev/null
 }
 
 assert_outputs() {
@@ -119,6 +128,11 @@ scan $'plain.js \t-x.py\n--fail-on=LOW.js' '' clean
 assert_invocation plain.js ./-x.py ./--fail-on=LOW.js
 assert_outputs 0 NONE
 echo 'PASS: explicit paths and clean-scan outputs.'
+
+scan plain.js '' large
+assert_invocation plain.js
+assert_outputs 5000 LOW
+echo 'PASS: large JSON output from an immediately exiting CLI is complete and cleaned up.'
 
 rm -- "$NPM_PREFIX" "$SCANNER_ARGV"
 rm -- "$test_dir/changed-output"

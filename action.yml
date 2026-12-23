@@ -80,12 +80,16 @@ runs:
         SECRETS_ONLY: ${{ inputs.secrets-only }}
       run: |
         SCANNER_DIR=
+        OUT_FILE=
         cleanup() {
           if [ -n "$CHANGED_FILES" ]; then
             rm -f -- "$CHANGED_FILES"
           fi
           if [ -n "$SCANNER_DIR" ]; then
             rm -rf -- "$SCANNER_DIR"
+          fi
+          if [ -n "$OUT_FILE" ]; then
+            rm -f -- "$OUT_FILE"
           fi
         }
         trap cleanup EXIT
@@ -129,7 +133,8 @@ runs:
         )
 
         STATUS=0
-        RESULT=$("$SCANNER_DIR/node_modules/.bin/spidercob-dlp" "${CMD_ARGS[@]}" "${FILE_ARGS[@]}") || STATUS=$?
+        OUT_FILE=$(mktemp "${RUNNER_TEMP:-/tmp}/spidercob-output.XXXXXX")
+        "$SCANNER_DIR/node_modules/.bin/spidercob-dlp" "${CMD_ARGS[@]}" "${FILE_ARGS[@]}" > "$OUT_FILE" || STATUS=$?
         if [ "$STATUS" -gt 1 ]; then
           printf 'Spidercob DLP scanner failed (exit %s).\n' "$STATUS" >&2
           printf 'findings_count=0\nhighest_severity=NONE\n' >> "$GITHUB_OUTPUT"
@@ -137,14 +142,14 @@ runs:
         fi
 
         SUMMARY=$(node -e '
-          const result = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+          const result = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
           const findings = result.allFindings ?? result.findings;
           const highest = ["CRITICAL", "HIGH", "MEDIUM", "LOW"].find(
             level => findings.some(finding => finding.severity === level)
           ) ?? "NONE";
           console.log("findings_count=" + findings.length);
           console.log("highest_severity=" + highest);
-        ' <<< "$RESULT")
+        ' "$OUT_FILE")
         printf '%s\n' "$SUMMARY"
         printf '%s\n' "$SUMMARY" >> "$GITHUB_OUTPUT"
 
