@@ -56,15 +56,18 @@ runs:
           BASE="$PUSH_BASE"
           HEAD="$PUSH_HEAD"
         fi
-        FILES=$(mktemp "${RUNNER_TEMP:-/tmp}/spidercob-files.XXXXXX")
+        FILES=$(mktemp "${RUNNER_TEMP:-/tmp}/spidercob-files.XXXXXX") || exit 2
         trap 'rm -f -- "$FILES"' EXIT
-        git diff --name-only -z "$BASE" "$HEAD" -- | while IFS= read -r -d '' path; do
+        if ! git diff --name-only --diff-filter=ACMRT -z "$BASE" "$HEAD" -- | while IFS= read -r -d '' path; do
           case "$path" in
             *.py|*.js|*.ts|*.go|*.java|*.rb|*.php|*.cs|*.cpp|*.c|*.json|*.yaml|*.yml|*.xml|*.csv|*.txt|*.pdf|*.docx|*.sql|*.env)
               printf '%s\0' "$path"
               ;;
           esac
-        done > "$FILES"
+        done > "$FILES"; then
+          echo "Spidercob DLP could not detect changed files." >&2
+          exit 2
+        fi
         printf 'files=%s\n' "$FILES" >> "$GITHUB_OUTPUT"
         trap - EXIT
 
@@ -81,6 +84,7 @@ runs:
       run: |
         SCANNER_DIR=
         OUT_FILE=
+        DIR_FILES=
         cleanup() {
           if [ -n "$CHANGED_FILES" ]; then
             rm -f -- "$CHANGED_FILES"
@@ -90,6 +94,9 @@ runs:
           fi
           if [ -n "$OUT_FILE" ]; then
             rm -f -- "$OUT_FILE"
+          fi
+          if [ -n "$DIR_FILES" ]; then
+            rm -f -- "$DIR_FILES"
           fi
         }
         trap cleanup EXIT
@@ -102,9 +109,41 @@ runs:
           esac
         }
 
+        resolve_path() {
+          local path="$1"
+          local allow_directory="${2:-true}"
+          if [ -d "$path" ]; then
+            while [[ "$path" == */ && "$path" != "/" ]]; do
+              path="${path%/}"
+            done
+            case "$path" in
+              -*|'!'|'(') path="./$path" ;;
+            esac
+            if [ "$allow_directory" != "true" ] || [ -L "$path" ]; then
+              printf 'Spidercob DLP expected a regular file, not a directory: %q\n' "$path" >&2
+              exit 2
+            fi
+            if [ -z "$DIR_FILES" ]; then
+              DIR_FILES=$(mktemp "${RUNNER_TEMP:-/tmp}/spidercob-directory.XXXXXX") || exit 2
+            fi
+            if ! find "$path" \( -name .git -o -name node_modules \) -prune -o -type f -print0 > "$DIR_FILES"; then
+              echo "Spidercob DLP could not enumerate the requested directory." >&2
+              exit 2
+            fi
+            while IFS= read -r -d '' file; do
+              append_path "$file"
+            done < "$DIR_FILES"
+          elif [ -f "$path" ]; then
+            append_path "$path"
+          else
+            printf 'Spidercob DLP requested path does not exist or is not a regular file: %q\n' "$path" >&2
+            exit 2
+          fi
+        }
+
         append_glob() {
           if [ -e "$1" ] || [ -L "$1" ]; then
-            append_path "$1"
+            resolve_path "$1"
             return
           fi
 
@@ -112,20 +151,25 @@ runs:
           local match
           # shellcheck disable=SC2086
           for match in $1; do
-            append_path "$match"
+            resolve_path "$match"
           done
         }
 
         if [ -n "$INPUT_PATHS" ]; then
-          while IFS=$' \t' read -r -a paths; do
-            for path in "${paths[@]}"; do
-              append_glob "$path"
-            done
+          while IFS= read -r line; do
+            if [ -e "$line" ] || [ -L "$line" ]; then
+              resolve_path "$line"
+            else
+              IFS=$' \t' read -r -a paths <<< "$line"
+              for path in "${paths[@]}"; do
+                append_glob "$path"
+              done
+            fi
           done <<< "$INPUT_PATHS"
         elif [ -n "$CHANGED_FILES" ]; then
           while IFS= read -r -d '' path; do
-            append_path "$path"
-          done < "$CHANGED_FILES"
+            resolve_path "$path" false
+          done < "$CHANGED_FILES" || exit 2
         fi
 
         if [ "${#FILE_ARGS[@]}" -eq 0 ]; then
@@ -139,37 +183,119 @@ runs:
           CMD_ARGS+=(--secrets-only)
         fi
 
-        SCANNER_DIR=$(mktemp -d "${RUNNER_TEMP:-/tmp}/spidercob-scanner.XXXXXX")
-        (
+        SCANNER_DIR=$(mktemp -d "${RUNNER_TEMP:-/tmp}/spidercob-scanner.XXXXXX") || exit 2
+        if ! (
           cd -- "$SCANNER_DIR" || exit
           unset SPIDERCOB_TOKEN
           npm install --prefix "$SCANNER_DIR" --no-save --ignore-scripts "spidercob-dlp@1.0.0"
-        )
-
-        STATUS=0
-        OUT_FILE=$(mktemp "${RUNNER_TEMP:-/tmp}/spidercob-output.XXXXXX")
-        "$SCANNER_DIR/node_modules/.bin/spidercob-dlp" "${CMD_ARGS[@]}" "${FILE_ARGS[@]}" > "$OUT_FILE" || STATUS=$?
-        if [ "$STATUS" -gt 1 ]; then
-          printf 'Spidercob DLP scanner failed (exit %s).\n' "$STATUS" >&2
-          printf 'findings_count=0\nhighest_severity=NONE\n' >> "$GITHUB_OUTPUT"
-          exit 1
+        ) >/dev/null 2>&1; then
+          echo "Spidercob DLP could not install the scanner." >&2
+          exit 2
         fi
 
-        SUMMARY=$(node -e '
-          const result = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
-          if (result.errors?.length) {
-            console.error("Spidercob DLP scanner failed to scan " + result.errors.length + " file(s).");
-            process.exit(1);
-          }
-          const findings = result.allFindings ?? result.findings;
-          const highest = ["CRITICAL", "HIGH", "MEDIUM", "LOW"].find(
-            level => findings.some(finding => finding.severity === level)
-          ) ?? "NONE";
-          console.log("findings_count=" + findings.length);
-          console.log("highest_severity=" + highest);
-        ' "$OUT_FILE")
-        printf '%s\n' "$SUMMARY"
-        printf '%s\n' "$SUMMARY" >> "$GITHUB_OUTPUT"
+        STATUS=0
+        OUT_FILE=$(mktemp "${RUNNER_TEMP:-/tmp}/spidercob-output.XXXXXX") || exit 2
+        "$SCANNER_DIR/node_modules/.bin/spidercob-dlp" "${CMD_ARGS[@]}" "${FILE_ARGS[@]}" > "$OUT_FILE" 2>/dev/null || STATUS=$?
+        if [ "$STATUS" -gt 1 ]; then
+          printf 'Spidercob DLP scanner failed (exit %s).\n' "$STATUS" >&2
+          exit 2
+        fi
 
-        [ "$STATUS" = "1" ] && exit 1
-        exit 0
+        SUMMARY_STATUS=0
+        node -e '
+          const fs = require("node:fs");
+          const [outputFile, scannerStatus, ...files] = process.argv.slice(1);
+          const levels = ["CRITICAL", "HIGH", "MEDIUM", "LOW"];
+          const isObject = value => value !== null && typeof value === "object" && !Array.isArray(value);
+          const escapeMessage = value => value.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
+          const escapeProperty = value => escapeMessage(value).replaceAll(":", "%3A").replaceAll(",", "%2C");
+
+          function maskValue(value) {
+            return typeof value === "string" && value.length > 8
+              ? value.slice(0, 2) + "****" + value.slice(-2)
+              : "****";
+          }
+
+          function fail(message) {
+            console.error("Spidercob DLP " + message);
+            return 2;
+          }
+
+          function summarize() {
+            let result;
+            try {
+              result = JSON.parse(fs.readFileSync(outputFile, "utf8"));
+            } catch {
+              return fail("scanner returned invalid JSON.");
+            }
+            const invalid = () => fail("scanner returned an invalid result.");
+            const incomplete = () => fail("scanner did not scan every requested file.");
+            if (!isObject(result) || Object.hasOwn(result, "error")) return invalid();
+            if (Object.hasOwn(result, "errors") && !Array.isArray(result.errors)) return invalid();
+            if (result.errors?.length) {
+              return fail("scanner failed to scan " + result.errors.length + " file(s).");
+            }
+            if (Object.hasOwn(result, "filesScanned")) {
+              if (!Number.isInteger(result.filesScanned)) return invalid();
+              if (result.filesScanned < files.length) return incomplete();
+            }
+
+            let groups;
+            if (Object.hasOwn(result, "results")) {
+              if (!Array.isArray(result.results) || !result.results.every(isObject)) return invalid();
+              if (result.results.length < files.length) return incomplete();
+              groups = result.results;
+            } else if (Object.hasOwn(result, "allFindings")) {
+              if (files.length > 1 && result.filesScanned === undefined) return incomplete();
+              groups = [{ file: result.file, findings: result.allFindings }];
+            } else {
+              if (files.length !== 1) return incomplete();
+              groups = [result];
+            }
+            if (!groups.every(group => !Object.hasOwn(group, "error") &&
+                Array.isArray(group.findings) && group.findings.every(isObject))) return invalid();
+
+            const groupFiles = groups.flatMap(group => group.findings.map(() => group.file));
+            const findings = result.allFindings ?? groups.flatMap(group => group.findings);
+            if (!Array.isArray(findings) || !findings.every(isObject) || findings.length !== groupFiles.length) {
+              return invalid();
+            }
+
+            let highestRank = levels.length;
+            for (const [index, finding] of findings.entries()) {
+              const rank = levels.indexOf(String(finding.severity).toUpperCase());
+              if (rank !== -1) highestRank = Math.min(highestRank, rank);
+              const severity = levels[rank] ?? "UNKNOWN";
+              const annotation = rank === 0 || rank === 1 ? "error" : "warning";
+              const type = finding.type ?? finding.rule;
+              const file = finding.file ?? groupFiles[index] ?? (files.length === 1 ? files[0] : undefined);
+              const line = Number(finding.line ?? finding.lineNumber);
+              const properties = [];
+              if (typeof file === "string" && file) properties.push("file=" + escapeProperty(file));
+              if (Number.isSafeInteger(line) && line > 0) properties.push("line=" + line);
+              const preview = maskValue(finding.value ?? finding.match);
+              const label = typeof type === "string" && type ? type : "Finding";
+              console.log("::" + annotation + (properties.length ? " " + properties.join(",") : "") +
+                "::" + escapeMessage(severity + " " + label + ": " + preview));
+            }
+
+            const threshold = levels.indexOf((process.env.FAIL_ON ?? "").toUpperCase());
+            const summary = "findings_count=" + findings.length + "\nhighest_severity=" + (levels[highestRank] ?? "NONE") + "\n";
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, summary);
+            process.stdout.write(summary);
+            return scannerStatus === "1" || highestRank <= (threshold === -1 ? 1 : threshold) ? 1 : 0;
+          }
+
+          try {
+            process.exitCode = summarize();
+          } catch {
+            process.exitCode = fail("could not summarize scanner output.");
+          }
+        ' "$OUT_FILE" "$STATUS" "${FILE_ARGS[@]}" || SUMMARY_STATUS=$?
+        case "$SUMMARY_STATUS" in
+          0|1|2) exit "$SUMMARY_STATUS" ;;
+          *)
+            echo "Spidercob DLP could not process scanner results." >&2
+            exit 2
+            ;;
+        esac
