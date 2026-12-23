@@ -256,3 +256,16 @@ rm -- "$test_dir/changed-output"
 changed=$(detect "$(git rev-parse HEAD)")
 cmp "$changed" <(printf '%s\0' "${files[@]:0:8}" "${files[@]:9}")
 echo 'PASS: deleted files are excluded from changed-file detection.'
+
+ln -s -- ignored.md 'type-changed.txt'
+git add -- 'type-changed.txt'
+git -c user.name=Test -c user.email=test@example.invalid -c commit.gpgsign=false commit -qm 'add symlink'
+base=$(git rev-parse HEAD)
+rm -- 'type-changed.txt'
+touch -- 'type-changed.txt'
+git add -- 'type-changed.txt'
+git -c user.name=Test -c user.email=test@example.invalid -c commit.gpgsign=false commit -qm 'replace symlink with regular file'
+rm -- "$test_dir/changed-output"
+changed=$(detect "$(git rev-parse HEAD)")
+cmp "$changed" <(printf '%s\0' 'type-changed.txt')
+echo 'PASS: symlink-to-regular-file type changes are included in changed-file detection.'

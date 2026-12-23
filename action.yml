@@ -58,7 +58,7 @@ runs:
         fi
         FILES=$(mktemp "${RUNNER_TEMP:-/tmp}/spidercob-files.XXXXXX") || exit 2
         trap 'rm -f -- "$FILES"' EXIT
-        if ! git diff --name-only --diff-filter=ACMR -z "$BASE" "$HEAD" -- | while IFS= read -r -d '' path; do
+        if ! git diff --name-only --diff-filter=ACMRT -z "$BASE" "$HEAD" -- | while IFS= read -r -d '' path; do
           case "$path" in
             *.py|*.js|*.ts|*.go|*.java|*.rb|*.php|*.cs|*.cpp|*.c|*.json|*.yaml|*.yml|*.xml|*.csv|*.txt|*.pdf|*.docx|*.sql|*.env)
               printf '%s\0' "$path"
